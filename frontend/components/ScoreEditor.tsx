@@ -1,42 +1,55 @@
 "use client";
 
 /**
- * Editing panel: score settings (title / tempo / key), an "add note or rest"
- * form, and operations on the currently selected note (transpose, duration,
- * nudge, delete).
+ * The editing toolbar, modeled after MuseScore / Flat.io:
  *
- * Every operation produces a brand-new Score object (immutable updates) and
- * hands it to the parent through onChangeScore together with the note that
- * should stay selected, so React state stays predictable.
+ * - A note-input toggle (pencil): when active, clicking on the staff places
+ *   notes with the currently selected duration.
+ * - A duration palette (whole … sixteenth + dot). Like MuseScore, the
+ *   palette has a dual role: with a note selected it CHANGES that note's
+ *   duration; otherwise it sets the duration used for new input.
+ * - Accidental buttons (♭ ♮ ♯): same dual role - alter the selected note,
+ *   or arm the accidental for the next entered note.
+ * - Transpose, rest, delete, key signature and track selection.
+ *
+ * All real score mutations live in lib/scoreEdit.ts and are invoked by the
+ * parent page (so keyboard shortcuts share the exact same code paths).
  */
 
-import { useState } from "react";
+import NoteIcon, { DotIcon, RestIcon } from "./NoteIcon";
+import { NoteRef, Score } from "@/lib/scoreTypes";
 
-import {
-  DURATION_OPTIONS,
-  Note,
-  NoteRef,
-  QUANT,
-  Score,
-  cloneScore,
-  pitchToMidi,
-  trackEndBeat,
-  transposePitch,
-} from "@/lib/scoreTypes";
+export type Accidental = "" | "#" | "b";
 
 interface ScoreEditorProps {
   score: Score;
   selectedNote: NoteRef | null;
-  onChangeScore: (score: Score, selection: NoteRef | null) => void;
+  inputMode: boolean;
+  /** Base duration in beats (no dot applied): 4 | 2 | 1 | 0.5 | 0.25 */
+  inputBaseDuration: number;
+  inputDotted: boolean;
+  inputAccidental: Accidental;
+  activeTrack: number;
+  onToggleInputMode: () => void;
+  onSelectDuration: (baseBeats: number) => void;
+  onToggleDot: () => void;
+  onSelectAccidental: (accidental: Accidental) => void;
+  onAddRest: () => void;
+  onTranspose: (semitones: number) => void;
+  onDelete: () => void;
+  onChangeKeySignature: (key: string) => void;
+  onChangeActiveTrack: (trackIndex: number) => void;
+  onShowHelp: () => void;
 }
 
-const PITCH_STEPS = ["C", "D", "E", "F", "G", "A", "B"];
-const ACCIDENTALS = [
-  { value: "", label: "♮" },
-  { value: "#", label: "♯" },
-  { value: "b", label: "♭" },
+const DURATION_PALETTE: { beats: number; label: string; shortcut: string }[] = [
+  { beats: 4, label: "Whole note", shortcut: "7" },
+  { beats: 2, label: "Half note", shortcut: "6" },
+  { beats: 1, label: "Quarter note", shortcut: "5" },
+  { beats: 0.5, label: "Eighth note", shortcut: "4" },
+  { beats: 0.25, label: "Sixteenth note", shortcut: "3" },
 ];
-const OCTAVES = [2, 3, 4, 5, 6];
+
 const KEY_SIGNATURES = [
   "C", "G", "D", "A", "E", "B", "F#", "F", "Bb", "Eb", "Ab", "Db",
 ];
@@ -44,155 +57,165 @@ const KEY_SIGNATURES = [
 export default function ScoreEditor({
   score,
   selectedNote,
-  onChangeScore,
+  inputMode,
+  inputBaseDuration,
+  inputDotted,
+  inputAccidental,
+  activeTrack,
+  onToggleInputMode,
+  onSelectDuration,
+  onToggleDot,
+  onSelectAccidental,
+  onAddRest,
+  onTranspose,
+  onDelete,
+  onChangeKeySignature,
+  onChangeActiveTrack,
+  onShowHelp,
 }: ScoreEditorProps) {
-  // "Add note" form state.
-  const [step, setStep] = useState("C");
-  const [accidental, setAccidental] = useState("");
-  const [octave, setOctave] = useState(4);
-  const [durationBeats, setDurationBeats] = useState(1);
-  const [trackIndex, setTrackIndex] = useState(0);
-  const [autoPosition, setAutoPosition] = useState(true);
-  const [startBeat, setStartBeat] = useState(0);
-
-  const activeTrackIndex = Math.min(trackIndex, score.tracks.length - 1);
-  const current = getNote(score, selectedNote);
-
-  // -------------------------------------------------------------------
-  // Score-level operations
-  // -------------------------------------------------------------------
-
-  const setScoreField = (changes: Partial<Score>) => {
-    onChangeScore({ ...cloneScore(score), ...changes }, selectedNote);
-  };
-
-  // -------------------------------------------------------------------
-  // Add note / rest
-  // -------------------------------------------------------------------
-
-  const addEntry = (isRest: boolean) => {
-    const next = cloneScore(score);
-    const track = next.tracks[activeTrackIndex];
-    const position = autoPosition
-      ? trackEndBeat(track)
-      : Math.max(0, roundToGrid(startBeat));
-    const note: Note = {
-      pitch: isRest ? "" : `${step}${accidental}${octave}`,
-      startBeat: position,
-      durationBeats,
-      velocity: 80,
-      isRest,
-    };
-    track.notes.push(note);
-    sortNotes(track.notes);
-    const noteIndex = track.notes.indexOf(note);
-    onChangeScore(
-      next,
-      isRest ? selectedNote : { trackIndex: activeTrackIndex, noteIndex },
-    );
-  };
-
-  // -------------------------------------------------------------------
-  // Operations on the selected note
-  // -------------------------------------------------------------------
-
-  const updateSelected = (changes: Partial<Note>) => {
-    if (!selectedNote) return;
-    const next = cloneScore(score);
-    const track = next.tracks[selectedNote.trackIndex];
-    const note = track.notes[selectedNote.noteIndex];
-    Object.assign(note, changes);
-    sortNotes(track.notes);
-    onChangeScore(next, {
-      trackIndex: selectedNote.trackIndex,
-      noteIndex: track.notes.indexOf(note),
-    });
-  };
-
-  const transposeSelected = (semitones: number) => {
-    if (!current || current.isRest) return;
-    try {
-      updateSelected({ pitch: transposePitch(current.pitch, semitones) });
-    } catch {
-      // Out of MIDI range - ignore the transpose.
-    }
-  };
-
-  const nudgeSelected = (beats: number) => {
-    if (!current) return;
-    updateSelected({
-      startBeat: Math.max(0, roundToGrid(current.startBeat + beats)),
-    });
-  };
-
-  const deleteSelected = () => {
-    if (!selectedNote) return;
-    const next = cloneScore(score);
-    next.tracks[selectedNote.trackIndex].notes.splice(selectedNote.noteIndex, 1);
-    onChangeScore(next, null);
-  };
-
-  // -------------------------------------------------------------------
-  // Rendering
-  // -------------------------------------------------------------------
+  const hasSelection = selectedNote !== null;
 
   return (
-    <div className="editor-grid">
-      <section className="panel">
-        <h3>Score settings</h3>
-        <label className="field">
-          Title
-          <input
-            type="text"
-            value={score.title}
-            onChange={(event) => setScoreField({ title: event.target.value })}
+    <div className="edit-toolbar" role="toolbar" aria-label="Note editing tools">
+      <button
+        className={`tool-btn ${inputMode ? "tool-btn-active" : ""}`}
+        onClick={onToggleInputMode}
+        aria-label="Toggle note input mode"
+        aria-pressed={inputMode}
+        title="Note input mode (N) - click on the staff to place notes"
+      >
+        <svg width="17" height="17" viewBox="0 0 16 16" aria-hidden="true">
+          <path
+            d="M11.1 1.6 a1.6 1.6 0 0 1 2.3 0 l1 1 a1.6 1.6 0 0 1 0 2.3 L5.6 13.7 L2 14.5 a0.4 0.4 0 0 1-.5-.5 L2.3 10.4 Z"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.4"
+            strokeLinejoin="round"
           />
-        </label>
-        <label className="field">
-          Tempo (BPM)
-          <input
-            type="number"
-            min={30}
-            max={300}
-            value={score.tempo}
-            onChange={(event) => {
-              const tempo = Number(event.target.value);
-              if (tempo >= 30 && tempo <= 300) setScoreField({ tempo });
-            }}
-          />
-        </label>
-        <label className="field">
-          Key signature
+        </svg>
+      </button>
+
+      <span className="tool-divider" />
+
+      <div className="tool-group" aria-label="Note duration">
+        {DURATION_PALETTE.map(({ beats, label, shortcut }) => (
+          <button
+            key={beats}
+            className={`tool-btn ${inputBaseDuration === beats ? "tool-btn-active" : ""}`}
+            onClick={() => onSelectDuration(beats)}
+            aria-label={label}
+            title={`${label} (${shortcut})${hasSelection ? " - applies to selection" : ""}`}
+          >
+            <NoteIcon beats={beats} />
+          </button>
+        ))}
+        <button
+          className={`tool-btn ${inputDotted ? "tool-btn-active" : ""}`}
+          onClick={onToggleDot}
+          disabled={inputBaseDuration === 0.25 && !inputDotted}
+          aria-label="Dotted note"
+          aria-pressed={inputDotted}
+          title={`Dotted note (.)${hasSelection ? " - applies to selection" : ""}`}
+        >
+          <DotIcon />
+        </button>
+      </div>
+
+      <span className="tool-divider" />
+
+      <div className="tool-group" aria-label="Accidentals">
+        {([
+          ["b", "♭", "Flat"],
+          ["", "♮", "Natural"],
+          ["#", "♯", "Sharp"],
+        ] as [Accidental, string, string][]).map(([value, glyph, name]) => (
+          <button
+            key={name}
+            className={`tool-btn tool-btn-glyph ${
+              value !== "" && inputAccidental === value ? "tool-btn-active" : ""
+            }`}
+            onClick={() => onSelectAccidental(value)}
+            aria-label={name}
+            title={`${name}${hasSelection ? " - applies to selection" : " - applies to next note"}`}
+          >
+            {glyph}
+          </button>
+        ))}
+      </div>
+
+      <span className="tool-divider" />
+
+      <div className="tool-group" aria-label="Edit selection">
+        <button
+          className="tool-btn"
+          onClick={onAddRest}
+          aria-label="Add rest"
+          title="Append rest (0)"
+        >
+          <RestIcon />
+        </button>
+        <button
+          className="tool-btn tool-btn-glyph"
+          onClick={() => onTranspose(1)}
+          disabled={!hasSelection}
+          aria-label="Transpose up"
+          title="Semitone up (↑) · Octave up (Ctrl+↑)"
+        >
+          ↑
+        </button>
+        <button
+          className="tool-btn tool-btn-glyph"
+          onClick={() => onTranspose(-1)}
+          disabled={!hasSelection}
+          aria-label="Transpose down"
+          title="Semitone down (↓) · Octave down (Ctrl+↓)"
+        >
+          ↓
+        </button>
+        <button
+          className="tool-btn tool-btn-danger"
+          onClick={onDelete}
+          disabled={!hasSelection}
+          aria-label="Delete note"
+          title="Delete selected note (Del)"
+        >
+          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+            <path
+              d="M3 4.5 h10 M6.5 4.5 V3 a1 1 0 0 1 1-1 h1 a1 1 0 0 1 1 1 v1.5 M4.5 4.5 l.7 9 a1 1 0 0 0 1 .9 h3.6 a1 1 0 0 0 1-.9 l.7-9"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.3"
+              strokeLinecap="round"
+            />
+          </svg>
+        </button>
+      </div>
+
+      <span className="tool-divider" />
+
+      <div className="tool-group tool-group-selects">
+        <label className="tool-select" title="Key signature">
+          <span>Key</span>
           <select
             value={score.keySignature}
-            onChange={(event) =>
-              setScoreField({ keySignature: event.target.value })
-            }
+            onChange={(event) => onChangeKeySignature(event.target.value)}
           >
             {KEY_SIGNATURES.map((key) => (
               <option key={key} value={key}>
-                {key} major
+                {key}
               </option>
             ))}
           </select>
         </label>
-        <label className="field">
-          Time signature
-          <select value={score.timeSignature} disabled>
-            <option value={score.timeSignature}>{score.timeSignature}</option>
-          </select>
-          <span className="field-hint">The MVP supports 4/4 only.</span>
-        </label>
-      </section>
-
-      <section className="panel">
-        <h3>Add note or rest</h3>
+        <span className="tool-readonly" title="The MVP supports 4/4 only">
+          {score.timeSignature}
+        </span>
         {score.tracks.length > 1 && (
-          <label className="field">
-            Track
+          <label className="tool-select" title="Active track for note input">
+            <span>Track</span>
             <select
-              value={activeTrackIndex}
-              onChange={(event) => setTrackIndex(Number(event.target.value))}
+              value={activeTrack}
+              onChange={(event) => onChangeActiveTrack(Number(event.target.value))}
             >
               {score.tracks.map((track, index) => (
                 <option key={index} value={index}>
@@ -202,176 +225,18 @@ export default function ScoreEditor({
             </select>
           </label>
         )}
-        <div className="field-row">
-          <label className="field">
-            Pitch
-            <select value={step} onChange={(e) => setStep(e.target.value)}>
-              {PITCH_STEPS.map((s) => (
-                <option key={s} value={s}>
-                  {s}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="field">
-            Accidental
-            <select
-              value={accidental}
-              onChange={(e) => setAccidental(e.target.value)}
-            >
-              {ACCIDENTALS.map((a) => (
-                <option key={a.value} value={a.value}>
-                  {a.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="field">
-            Octave
-            <select
-              value={octave}
-              onChange={(e) => setOctave(Number(e.target.value))}
-            >
-              {OCTAVES.map((o) => (
-                <option key={o} value={o}>
-                  {o}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-        <label className="field">
-          Duration
-          <select
-            value={durationBeats}
-            onChange={(e) => setDurationBeats(Number(e.target.value))}
-          >
-            {DURATION_OPTIONS.map((option) => (
-              <option key={option.beats} value={option.beats}>
-                {option.label} ({option.beats} beats)
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="field field-inline">
-          <input
-            type="checkbox"
-            checked={autoPosition}
-            onChange={(e) => setAutoPosition(e.target.checked)}
-          />
-          Append at the end of the track
-        </label>
-        {!autoPosition && (
-          <label className="field">
-            Start beat
-            <input
-              type="number"
-              min={0}
-              step={QUANT}
-              value={startBeat}
-              onChange={(e) => setStartBeat(Number(e.target.value))}
-            />
-          </label>
-        )}
-        <div className="button-row">
-          <button className="btn btn-primary" onClick={() => addEntry(false)}>
-            Add note
-          </button>
-          <button className="btn" onClick={() => addEntry(true)}>
-            Add rest
-          </button>
-        </div>
-      </section>
+      </div>
 
-      <section className="panel">
-        <h3>Selected note</h3>
-        {!current ? (
-          <p className="muted">
-            Click a note in the sheet music above to edit it.
-          </p>
-        ) : (
-          <>
-            <p className="selected-summary">
-              <strong>{current.isRest ? "Rest" : current.pitch}</strong>
-              {" · "}beat {current.startBeat}
-              {" · "}{current.durationBeats} beat
-              {current.durationBeats === 1 ? "" : "s"}
-            </p>
-            {!current.isRest && (
-              <div className="button-row">
-                <button className="btn" onClick={() => transposeSelected(1)}>
-                  ♯ Semitone up
-                </button>
-                <button className="btn" onClick={() => transposeSelected(-1)}>
-                  ♭ Semitone down
-                </button>
-                <button className="btn" onClick={() => transposeSelected(12)}>
-                  Octave up
-                </button>
-                <button className="btn" onClick={() => transposeSelected(-12)}>
-                  Octave down
-                </button>
-              </div>
-            )}
-            <label className="field">
-              Duration
-              <select
-                value={current.durationBeats}
-                onChange={(e) =>
-                  updateSelected({ durationBeats: Number(e.target.value) })
-                }
-              >
-                {!DURATION_OPTIONS.some(
-                  (o) => o.beats === current.durationBeats,
-                ) && (
-                  <option value={current.durationBeats}>
-                    Custom ({current.durationBeats} beats)
-                  </option>
-                )}
-                {DURATION_OPTIONS.map((option) => (
-                  <option key={option.beats} value={option.beats}>
-                    {option.label} ({option.beats} beats)
-                  </option>
-                ))}
-              </select>
-            </label>
-            <div className="button-row">
-              <button className="btn" onClick={() => nudgeSelected(-QUANT)}>
-                ← Earlier
-              </button>
-              <button className="btn" onClick={() => nudgeSelected(QUANT)}>
-                Later →
-              </button>
-              <button className="btn btn-danger" onClick={deleteSelected}>
-                Delete note
-              </button>
-            </div>
-          </>
-        )}
-      </section>
+      <span className="tool-spacer" />
+
+      <button
+        className="tool-btn tool-btn-glyph"
+        onClick={onShowHelp}
+        aria-label="Keyboard shortcuts"
+        title="Keyboard shortcuts (?)"
+      >
+        ?
+      </button>
     </div>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Pure helpers
-// ---------------------------------------------------------------------------
-
-function getNote(score: Score, ref: NoteRef | null): Note | null {
-  if (!ref) return null;
-  return score.tracks[ref.trackIndex]?.notes[ref.noteIndex] ?? null;
-}
-
-function roundToGrid(beat: number): number {
-  return Math.round(beat / QUANT) * QUANT;
-}
-
-/** Keep track notes sorted by start beat (then pitch) after every edit. */
-function sortNotes(notes: Note[]): void {
-  notes.sort(
-    (a, b) =>
-      a.startBeat - b.startBeat ||
-      (a.isRest ? -1 : pitchToMidi(a.pitch)) -
-        (b.isRest ? -1 : pitchToMidi(b.pitch)),
   );
 }

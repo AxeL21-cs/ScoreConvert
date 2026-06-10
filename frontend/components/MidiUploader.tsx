@@ -13,19 +13,21 @@ import { Score } from "@/lib/scoreTypes";
 
 interface MidiUploaderProps {
   onScoreImported: (score: Score) => void;
+  onError: (message: string) => void;
 }
 
-export default function MidiUploader({ onScoreImported }: MidiUploaderProps) {
+export default function MidiUploader({
+  onScoreImported,
+  onError,
+}: MidiUploaderProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [isUploading, setIsUploading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
   const handleFile = async (file: File | undefined) => {
     if (!file) return;
-    setError(null);
 
     if (!/\.midi?$/i.test(file.name)) {
-      setError("Please choose a .mid or .midi file.");
+      onError("Please choose a .mid or .midi file.");
       return;
     }
 
@@ -35,9 +37,9 @@ export default function MidiUploader({ onScoreImported }: MidiUploaderProps) {
       onScoreImported(score);
     } catch (err) {
       if (err instanceof ApiError) {
-        setError(err.message);
+        onError(err.message);
       } else {
-        setError(
+        onError(
           "Could not reach the backend. Is it running on port 8000? " +
             "(uvicorn app.main:app --reload --port 8000)",
         );
@@ -49,7 +51,7 @@ export default function MidiUploader({ onScoreImported }: MidiUploaderProps) {
   };
 
   return (
-    <div className="midi-uploader">
+    <>
       <input
         ref={inputRef}
         type="file"
@@ -58,13 +60,13 @@ export default function MidiUploader({ onScoreImported }: MidiUploaderProps) {
         onChange={(event) => handleFile(event.target.files?.[0])}
       />
       <button
-        className="btn"
+        className="appbar-btn"
         onClick={() => inputRef.current?.click()}
         disabled={isUploading}
+        title="Import a MIDI file as a new score"
       >
         {isUploading ? "Importing…" : "Import MIDI"}
       </button>
-      {error && <span className="error-text">{error}</span>}
-    </div>
+    </>
   );
 }

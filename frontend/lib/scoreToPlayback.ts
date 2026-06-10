@@ -17,7 +17,9 @@ export interface PlaybackEvent {
   duration: number;
   /** Normalized velocity 0..1. */
   velocity: number;
+  /** Where this event came from, so the UI can highlight playing notes. */
   trackIndex: number;
+  noteIndex: number;
 }
 
 export interface PlaybackPlan {
@@ -32,8 +34,8 @@ export function scoreToPlayback(score: Score): PlaybackPlan {
   let totalDuration = 0;
 
   score.tracks.forEach((track, trackIndex) => {
-    for (const note of track.notes) {
-      if (note.isRest || !note.pitch) continue;
+    track.notes.forEach((note, noteIndex) => {
+      if (note.isRest || !note.pitch) return;
       const time = note.startBeat * secondsPerBeat;
       // Shorten very slightly so repeated pitches re-trigger cleanly.
       const duration = Math.max(
@@ -46,9 +48,10 @@ export function scoreToPlayback(score: Score): PlaybackPlan {
         duration,
         velocity: Math.min(1, Math.max(0.05, note.velocity / 127)),
         trackIndex,
+        noteIndex,
       });
       totalDuration = Math.max(totalDuration, time + duration);
-    }
+    });
   });
 
   events.sort((a, b) => a.time - b.time);

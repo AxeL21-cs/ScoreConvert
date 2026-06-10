@@ -74,12 +74,22 @@ VexFlow SVG                (audio)                            ├ midi_parser.py
                                                               └ musicxml_exporter.py
 ```
 
-- **Editing** (`ScoreEditor.tsx`) performs immutable updates on the score
-  JSON; React re-renders the viewer from scratch each time. Score sizes in
-  the MVP are small enough that full re-engraving is instant.
+- **Editing** goes through pure functions in `lib/scoreEdit.ts` that return
+  a new score plus the note to keep selected. Toolbar buttons and keyboard
+  shortcuts call the same functions, and React re-renders the viewer from
+  scratch each time. Score sizes in the MVP are small enough that full
+  re-engraving is instant.
 - **Selection** is a `{trackIndex, noteIndex}` reference into the model, set
   by clicking note heads in the SVG (the renderer attaches a transparent
   hit-area rectangle to every drawn note group).
+- **Note input mode** (MuseScore's "N") maps the mouse position over the
+  rendered staves back to music: the renderer records each stave's geometry,
+  converts the y offset to a diatonic pitch (staff line/space, clef aware)
+  and the x offset to a beat slot on the sixteenth grid, shows a ghost
+  preview, and emits `onAddNoteAt(track, startBeat, pitch)` on click.
+- **Playback highlighting** polls the Tone.js transport clock (50 ms
+  interval) and derives the set of sounding notes from the playback plan, so
+  the green highlights stay correct across pause/resume.
 
 ## The layout engine (`frontend/lib/scoreLayout.ts`)
 
@@ -118,11 +128,13 @@ in Phase 2+ for key detection and smarter notation.
 
 | Module | Responsibility |
 |---|---|
-| `app/page.tsx` | Owns score + selection state; toolbar wiring |
-| `components/ScoreViewer.tsx` | VexFlow SVG engraving, click-to-select, ties, beams, clef heuristic |
-| `components/ScoreEditor.tsx` | Score settings + add/edit/delete note operations (immutable updates) |
-| `components/PlaybackControls.tsx` | Tone.js transport: play/pause/stop |
+| `app/page.tsx` | Owns all editor state; app bar, status bar, keyboard shortcuts, help modal |
+| `components/ScoreViewer.tsx` | VexFlow SVG engraving, click-to-select, staff note input with ghost preview, playing highlights, ties, beams, clef heuristic |
+| `components/ScoreEditor.tsx` | MuseScore-style toolbar: input-mode toggle, duration palette, dot, accidentals, rest, transpose, delete, key/track selects |
+| `components/PlaybackControls.tsx` | Tone.js transport (play/pause/stop), tempo field, playing-note reporting |
 | `components/MidiUploader.tsx` | Upload widget for `/api/midi/import` |
+| `components/NoteIcon.tsx` | Hand-drawn SVG note-value glyphs for the palette |
+| `lib/scoreEdit.ts` | Pure editing operations shared by toolbar and shortcuts |
 | `lib/*` | Model types, layout, playback events, MusicXML generator, API client, local persistence, sample score |
 
 Rendering choice: **VexFlow** rather than OpenSheetMusicDisplay because we
